@@ -83,6 +83,10 @@ Object.assign(FACETS, {
   m_aud: { label: "澳幣", test: (p) => p._cur === "澳幣" },
   m_cny: { label: "人民幣", test: (p) => p._cur === "人民幣" },
   m_other: { label: "其他外幣", test: (p) => p._cur === "外幣" },
+  p_par: { label: "分紅保單", test: (p) => !!p.par },
+  p_uk: { label: "英式分紅", test: (p) => p.par?.style === "英式" },
+  p_us: { label: "美式分紅", test: (p) => p.par?.style === "美式" },
+  p_na: { label: "未能區分", test: (p) => !!p.par && !p.par.style },
   m_fx: { label: "外幣保單", test: (p) => p._cur !== "新台幣" },
 });
 
@@ -92,6 +96,7 @@ const QF_GROUPS = [
   ["主約／附約", ["c_main", "c_rider"]],
   ["實支實付", ["d_yes", "d_no"]],
   ["幣別", ["m_twd", "m_usd", "m_aud", "m_cny", "m_other"]],
+  ["分紅保單", ["p_uk", "p_us", "p_na"]],
   ["繳費年期", []],   // 載入資料後依實際年期填入
 ];
 /** 保障期間的顯示文字 */
@@ -100,10 +105,14 @@ const covText = (p) => {
   if (!c) return "";
   return c.kind === "life" ? "終身保障" : c.kind === "age" ? `保障至${c.n}歲` : c.n === 1 ? "一年期" : `保障${c.n}年`;
 };
+/** 分紅：卡片文字與判斷依據 */
+const parText = (p) => (!p.par ? "" : p.par.style ? `${p.par.style}分紅${p.par.basis === "推定" ? "（推定）" : ""}` : "分紅保單");
+const PAR_HOW = { 英式: "紅利主要加到保額，保障逐年增加", 美式: "紅利以現金、儲存生息或抵繳保費等方式給付" };
+const parBasis = (p) => (p.par.basis === "明載" ? "條款、DM 或官網載明" : p.par.basis === "推定" ? "依條款或 DM 的年度紅利給付方式推定，公司未明寫英式／美式" : p.par.note ? `${p.par.note}，無法區分英式或美式` : "文件未能判斷英式或美式");
 const termLabel = (n) => (n === 0 ? "躉繳" : n === 1 ? "1年期" : `${n}年期`);
 const QF_COVER = ["b_reimb", "b_deduct", "b_either", "b_hosp", "b_daily", "b_surgery", "b_cancer", "b_lump", "b_ci", "b_cii", "b_si", "b_ltc",
   "b_dis", "b_waiver", "b_mom", "b_dental", "b_abroad", "b_acc", "b_travel", "b_disins", "b_accmed", "b_spill", "b_death"];
-const HOT = [["實支實付", ["b_reimb"]], ["癌症一次金", ["b_cancer", "b_lump"]], ["重大傷病", ["b_cii"]], ["長照", ["b_ltc"]], ["失能", ["b_dis"]], ["住院日額", ["b_hosp", "b_daily"]], ["外幣保單", ["m_fx"]], ["美元保單", ["m_usd"]]];
+const HOT = [["實支實付", ["b_reimb"]], ["癌症一次金", ["b_cancer", "b_lump"]], ["重大傷病", ["b_cii"]], ["長照", ["b_ltc"]], ["失能", ["b_dis"]], ["住院日額", ["b_hosp", "b_daily"]], ["外幣保單", ["m_fx"]], ["美元保單", ["m_usd"]], ["英式分紅", ["p_uk"]], ["美式分紅", ["p_us"]]];
 const groupOf = (id) => (QF_GROUPS.find(([, ids]) => ids.includes(id)) || [null])[0];
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -113,6 +122,7 @@ const short = (p) => S.meta.companies[p.company]?.short || p.company;
 const mmdd = (iso) => (iso ? iso.slice(5).replace("-", "-") : "");
 const ym = (iso) => (iso ? iso.slice(0, 7).replace("-", "/") : "");
 const unitOf = (p) => (p._cur === "新台幣" ? "元" : p._cur === "外幣" ? "（外幣）" : " " + p._cur);
+const ALIAS = { mli: "三商美邦 三商" };   // 舊公司名，搜尋與速查仍認得
 const isClause = (p) => /批註|附加條款/.test(p.contract + p.name);
 
 const ICON_HEART = '<svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.4 4.5 7 4.5c2 0 3.6 1.1 5 3 1.4-1.9 3-3 5-3 3.6 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"/></svg>';
@@ -201,7 +211,7 @@ function filtered(base) {
       else if (age < p.age_min || age > p.age_max) return false;
     }
     if (words.length) {
-      const hay = `${p.name} ${p.code} ${short(p)} ${p.tags.join(" ")} ${p.category.join(" ")} ${p.benefits.join(" ")}`.toLowerCase();
+      const hay = `${p.name} ${p.code} ${short(p)} ${ALIAS[p.company] || ""} ${p.tags.join(" ")} ${p.category.join(" ")} ${p.benefits.join(" ")}`.toLowerCase();
       if (!words.every((w) => hay.includes(w))) return false;
     }
     return true;
@@ -259,6 +269,7 @@ function card(p) {
   if (p.is_new) tags.push(`<span class="badge new">新 ${esc(mmdd(p.approval_date || p.first_seen))}</span>`);
   if (p.status === "停售") tags.push(`<span class="badge stop">停售${p.removed_on ? " " + esc(p.removed_on.slice(0, 7).replace("-", "/")) : ""}</span>`);
   if (/附約/.test(p.contract + p.name)) tags.push('<span class="badge rider">附約</span>');
+  if (p.par) tags.push(`<span class="badge par">${esc(parText(p))}</span>`);
   if (covText(p)) tags.push(`<span class="badge cov">${esc(covText(p))}</span>`);
   if (p._cur !== "新台幣") tags.push(`<span class="badge fx">${esc(p._cur === "外幣" ? "外幣" : p._cur)}</span>`);
   p.tags.slice(0, 5).forEach((t) => tags.push(`<span class="badge">${esc(t)}</span>`));
@@ -431,11 +442,13 @@ async function openDetail(id) {
         <dt>主附約</dt><dd>${esc(p.contract || "—")}</dd>
         <dt>險種</dt><dd>${esc(p.category.join("、") || "—")}</dd>
         <dt>承保年齡</dt><dd>${esc(p.age_text || (p.age_min != null ? `${p.age_min}–${p.age_max} 歲` : "—"))}</dd>
+        ${p.par ? `<dt>分紅</dt><dd>${esc(parText(p))}${PAR_HOW[p.par.style] ? `：${PAR_HOW[p.par.style]}` : ""}<br><span class="note">${esc(parBasis(p))}。紅利為非保證給付。</span></dd>` : ""}
         <dt>保障期間</dt><dd>${esc(covText(p) || "—")}${p.extra?.coverage || p.extra?.coverage_pdf ? `<br><span class="note">${esc(p.extra.coverage || p.extra.coverage_pdf)}</span>` : ""}</dd>
         <dt>繳費年期</dt><dd>${esc(p.pay_period || ((p.pay_terms || []).length ? p.pay_terms.map(termLabel).join("、") : "—"))}</dd>
         <dt>繳費方式</dt><dd>${esc(p.pay_method || "—")}</dd>
         <dt>幣別</dt><dd>${esc(p.currency && p.currency !== "foreign" ? p.currency : p._cur)}</dd>
         <dt>備查日期</dt><dd>${esc(p.approval_date || "—")}${p.approval_no ? `<br><span class="note">${esc(p.approval_no)}</span>` : ""}</dd>
+        ${p.revised_on ? `<dt>最近修訂</dt><dd>${esc(p.revised_on)}<br><span class="note">${esc(p.revised_no || "")}</span></dd>` : ""}
         <dt>收錄日期</dt><dd>${esc(p.first_seen)}</dd>
         ${p.status === "停售" ? `<dt>銷售狀態</dt><dd><span class="badge stop">停售</span> ${p.removed_on ? esc(p.removed_on) + " 起停止銷售" : "已停止銷售"}</dd>` : ""}
       </dl>
@@ -505,10 +518,14 @@ function parseQuick(text) {
     const ym = tok.match(/^(\d{1,2})\s*年(?:期|繳)?$/);
     if (ym && FACETS["y_" + +ym[1]]) { qf.facets.push("y_" + +ym[1]); continue; }
     if (/^(躉繳|一次繳)$/.test(tok) && FACETS.y_0) { qf.facets.push("y_0"); continue; }
+    if (/^(分紅|分紅險|分紅保險|分紅保單)$/.test(tok)) { qf.facets.push("p_par"); continue; }
+    if (/^(台幣|臺幣|新臺幣)$/.test(tok)) { qf.facets.push("m_twd"); continue; }
+    if (/^英式(分紅)?(保單)?$/.test(tok)) { qf.facets.push("p_uk"); continue; }
+    if (/^美式(分紅)?(保單)?$/.test(tok)) { qf.facets.push("p_us"); continue; }
     if (/^(定期|定期險)$/.test(tok)) { qf.facets.push("t_term"); continue; }
     const m = tok.match(/^(\d{1,3})\s*歲?$/);
     if (m && +m[1] <= 110) { age = m[1]; continue; }
-    const co = Object.entries(S.meta.companies).find(([, c]) => tok === c.short || tok === c.name || tok === c.short + "人壽");
+    const co = Object.entries(S.meta.companies).find(([k, c]) => (ALIAS[k] || "").split(" ").includes(tok.replace(/人壽$/, "")) || tok === c.short || tok === c.name || tok === c.short + "人壽");
     if (co) { qf.companies.push(co[0]); continue; }
     const hot = HOT.find(([l]) => l === tok);
     if (hot) { qf.facets.push(...hot[1]); continue; }
@@ -621,6 +638,7 @@ async function renderCompare() {
         : '<span class="note">不在承保範圍</span>'))}
       ${row("主附約", (p) => esc(p.contract || "—"))}
       ${row("承保年齡", (p) => esc(p.age_text || (p.age_min != null ? `${p.age_min}–${p.age_max} 歲` : "—")))}
+      ${items.some((p) => p.par) ? row("分紅", (p) => (p.par ? `${esc(parText(p))}<div class="note">${esc(parBasis(p))}</div>` : "—")) : ""}
       ${row("保障期間", (p) => esc(covText(p) || "—"))}
       ${row("繳費年期", (p) => esc((p.pay_terms || []).length ? p.pay_terms.map(termLabel).join("、") : p.pay_period || "—"))}
       ${row("幣別", (p) => esc(p.currency && p.currency !== "foreign" ? p.currency : p._cur))}
